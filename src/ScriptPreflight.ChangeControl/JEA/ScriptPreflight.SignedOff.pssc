@@ -1,0 +1,11 @@
+@{
+    SchemaVersion       = '2.0.0.0'
+    GUID                = 'fa7e13e7-41f6-45cc-8a5d-17f873f695e0'
+    Author              = 'ScriptPreflight'
+    Description         = 'Sample session configuration for the ScriptPreflight.SignedOff JEA endpoint. Replace the placeholder group, then register it yourself (docs/JEA.md).'
+    SessionType         = 'RestrictedRemoteServer'
+    RunAsVirtualAccount = $true
+    TranscriptDirectory = 'C:\ProgramData\ScriptPreflight\JEA\Transcripts'
+    LanguageMode        = 'NoLanguage'
+    RoleDefinitions     = @{ 'CONTOSO\ScriptPreflight-Operators' = @{ RoleCapabilities = 'ScriptPreflight.SignedOff' } }
+}

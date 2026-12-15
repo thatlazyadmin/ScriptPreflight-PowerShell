@@ -1,0 +1,7 @@
+@{
+    GUID             = 'bd815b57-6e20-44aa-8416-a702caf004cd'
+    Author           = 'ScriptPreflight'
+    Description      = 'ScriptPreflight sign-off role: exposes Invoke-SignedOffScript only. It runs a .ps1 file under an allowed folder only after a sign-off check of its exact content hash. See docs/JEA.md.'
+    ModulesToImport  = 'ScriptPreflight.ChangeControl'
+    VisibleFunctions = 'Invoke-SignedOffScript'
+}
