@@ -69,9 +69,21 @@ Paths resolve against the current folder on the FileSystem provider. Each file i
 | Every file signed off for this exact content, or an open emergency | Goes through |
 | The check could not be made (timeout, network, 429) and a valid offline sign-off receipt for this content and your workspace is stored | Goes through |
 | Any file not signed off (warn or block mode) | Held with "Not signed off", the `Register-PreflightEmergency -Path '<file>'` and `Request-PreflightSignOff` commands. In warn mode the text says the policy allows a recorded emergency run. Pressing Enter again checks again. |
-| The check could not be completed, a command the guardrail cannot classify (as listed above), more than 10 files, parse errors, or an error in the guardrail | Held with "Press Enter again within 30 seconds to run it without a check". A second Enter on the identical line within 30 seconds goes through and nothing is recorded (no emergency can be recorded while scriptpreflight.com cannot be reached). |
+| The check could not be completed, a command the guardrail cannot classify (as listed above), more than 10 files, parse errors, or an error in the guardrail, in audit mode (the default) | Held with "Press Enter again within 30 seconds to run it without a check". A second Enter on the identical line within 30 seconds goes through after the gap is recorded on this machine (see "Check gaps" below). If the entry cannot be written, the line is not run. No emergency can be recorded while scriptpreflight.com cannot be reached. |
+| The same, in block mode (`Enable-PreflightReadLine -Mode Block`) | Held, with no continue. Pressing Enter again checks again; the line goes through only once the check can be completed and finds it signed off. |
 
 Unfinished input (an open brace or quote) goes to PSReadLine as usual, which adds a continuation line and runs nothing; the whole command is checked when it is complete.
+
+## Check gaps (audit and block mode)
+
+The guardrail follows the same rule as the ScriptPreflight agent hooks and gateway: when the check cannot be completed, the mode decides what happens. Without `-Mode`, `Enable-PreflightReadLine` keeps the current mode (audit the first time), so turning it on again never switches block mode back to audit.
+
+- **Audit (the default).** You can continue with a second Enter within 30 seconds. Before the line goes through, one entry is written on this machine. On Windows it goes to the Application log, source `ScriptPreflight`, event 41252 (Warning). When the event log cannot be written (for example the `ScriptPreflight` event source is not registered and you are not an administrator) and on macOS and Linux, it goes to `check-gaps.log` in your private ScriptPreflight folder (`%LOCALAPPDATA%\ScriptPreflight\ChangeControl` on Windows, `~/.local/share/ScriptPreflight/ChangeControl` elsewhere). At 1 MB the file is moved to `check-gaps.1.log`. If neither can be written, the line is not run.
+- **Block** (`Enable-PreflightReadLine -Mode Block`). There is no continue. The line is held until the check can be completed.
+
+The entry has these fields and nothing else: `Event=check_gap_continued`, `Reason` (one of `check_unavailable`, `dynamic`, `parse_error`, `inline_unavailable`, `guardrail_error`), `LineSha256` (the SHA-256 of the line's UTF-8 text), `ContentSha256` (only when the line names script files: the SHA-256 content hash of each, comma-separated, in line order) and `Time` (UTC). It never holds the line, a path, a file name, output or a key, and nothing about the gap is sent to scriptpreflight.com. A short line can be guessed from its hash, so treat the log like other local logs.
+
+To register the event source once, as an administrator: `New-EventLog -LogName Application -Source ScriptPreflight` (Windows PowerShell) or `[System.Diagnostics.EventLog]::CreateEventSource('ScriptPreflight', 'Application')`.
 
 ## Inline checks
 

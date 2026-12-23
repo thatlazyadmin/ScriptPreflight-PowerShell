@@ -1,6 +1,6 @@
 @{
     RootModule            = 'ScriptPreflight.ChangeControl.psm1'
-    ModuleVersion         = '0.1.0'
+    ModuleVersion         = '0.1.1'
     GUID                  = '6f0b3c52-8d14-4f0e-9a7e-2b1d5c7e4a31'
     Author                = 'ScriptPreflight'
     CompanyName           = 'ScriptPreflight'
@@ -31,6 +31,7 @@
         PSData        = @{
             Tags       = @('ScriptPreflight', 'ChangeControl', 'SignOff')
             ProjectUri = 'https://scriptpreflight.com/change-control'
+            ReleaseNotes = '0.1.1: not code-signed; AllSigned and JEA customers should wait for the signed release. Check the published SHA256 checksum before you install. PSReadLine guardrail: when the check cannot be completed, audit mode (the default) lets you continue and records the gap on this machine (hashes, time and reason code only); Enable-PreflightReadLine -Mode Block removes the continue.'
             # TODO: IconUri stays unset until scriptpreflight.com hosts logo-128.png (owner ruling).
         }
         ChangeControl = @{

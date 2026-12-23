@@ -104,7 +104,7 @@ Describe 'Sign-off check transport' {
         Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
         [void](Test-Preflighted -Path $script:File)
         $ua = $fake.Log[0].Headers['User-Agent']
-        $ua | Should -Be 'ScriptPreflight.ChangeControl/0.1.0'
+        $ua | Should -Be 'ScriptPreflight.ChangeControl/0.1.1'
         foreach ($leak in $env:COMPUTERNAME, $env:USERNAME, $env:USERDOMAIN, [Environment]::OSVersion.VersionString) {
             if ($leak) { $ua | Should -Not -Match ([regex]::Escape($leak)) }
         }
