@@ -210,7 +210,7 @@ Describe 'Invoke-SPReadLineDecision' {
         (Invoke-InSPModule -Parameters @{ s = $script:FileSha } -ScriptBlock { param($p) Get-SPStoredReceipt -Sha256 $p.s }) | Should -BeNullOrEmpty
     }
 
-    It 'unreachable_second_enter_accepts (nothing is recorded)' {
+    It 'unreachable_second_enter_accepts (audit: the gap is recorded on this machine, nothing more is sent)' {
         $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_network' }
         Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
         $first = Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir
@@ -220,6 +220,8 @@ Describe 'Invoke-SPReadLineDecision' {
         $second = Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir
         $second.Action | Should -Be 'accept'
         Get-Calls $fake | Should -Be @('POST /signoff/check')
+        # the real event writer refuses under the test guard, so the entry falls back to the store's local log file
+        @([System.IO.File]::ReadAllLines((Join-Path $script:Store 'check-gaps.log'))).Count | Should -Be 1
         # the pass is used once: the next Enter on the same line checks again
         (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'hold'
         (Get-Calls $fake).Count | Should -Be 2
@@ -617,5 +619,227 @@ Describe 'Help, docs and copy' {
         $c.READLINE_ASK_AGAIN | Should -BeLike 'Press Enter again within 30 seconds to run it without a check*'
         $c.READLINE_INLINE_CONFIRM | Should -BeLike '*uses one preflight*'
         $c.READLINE_HOLD_WARN | Should -BeLike '*policy allows a recorded emergency*'
+    }
+}
+
+Describe 'Check gap: audit continue is recorded, block mode holds (owner decision Q2, E-132)' {
+    BeforeEach {
+        $script:Clock = New-TestClock
+        $script:Store = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $script:Dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void][System.IO.Directory]::CreateDirectory($script:Dir)
+        $script:Bytes = [byte[]](ConvertTo-TestBytes "Write-Output 'synthetic'`n")
+        $script:File = Write-TestFile -Dir $script:Dir -Name 'deploy.ps1' -Bytes $script:Bytes
+        $script:Events = [System.Collections.Generic.List[object]]::new()
+        Set-TestGuardrail
+        Set-TestGapLog -Events $script:Events
+    }
+    BeforeAll {
+        # The event log stand-in captures entries; nothing is written to this machine's Application log.
+        function Set-TestGapLog {
+            param($Events, [bool]$Windows = $true, [switch]$EventFails, [switch]$FileFails)
+            $ev = $Events; $evFails = [bool]$EventFails; $fFails = [bool]$FileFails
+            $writer = { param([int]$EventId, [string]$EntryType, [string]$Message) if ($evFails) { throw 'synthetic event log failure' }; $ev.Add([pscustomobject]@{ Id = $EventId; Type = $EntryType; Message = $Message }) }.GetNewClosure()
+            $win = { $Windows }.GetNewClosure()
+            Invoke-InSPModule -Parameters @{ w = $writer; h = $win; f = $fFails } -ScriptBlock {
+                param($p)
+                $script:SPEventWriter = $p.w
+                $script:SPIsWindowsHost = $p.h
+                $script:SPGapFileWriter = if ($p.f) { { param([string]$Path, [string]$Text) throw 'synthetic file failure' } } else { $script:SPDefaultGapFileWriter }
+            }
+        }
+        function Set-TestMode {
+            param([string]$Mode)
+            Invoke-InSPModule -Parameters @{ m = $Mode } -ScriptBlock { param($p) $script:SPReadLineState.Mode = $p.m }
+        }
+        function Get-LineSha { param([string]$Line) Get-TestSha256 ([byte[]](ConvertTo-TestBytes $Line)) }
+        function Get-GapFile { Join-Path $script:Store 'check-gaps.log' }
+        function Get-Fields {
+            param([string]$Message)
+            $h = [ordered]@{}
+            foreach ($l in ($Message -split "`r?`n|`t")) { if ($l) { $i = $l.IndexOf('='); $h[$l.Substring(0, $i)] = $l.Substring($i + 1) } }
+            $h
+        }
+    }
+
+    It 'audit_continue_records_a_local_entry (hash, time and reason code only, no line text)' {
+        $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_network' }
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        $line = '.\deploy.ps1 -Target synthetic-host'
+        $first = Invoke-TestDecision -Line $line -Dir $script:Dir
+        $first.Action | Should -Be 'hold'
+        $first.Message | Should -BeLike '*Press Enter again within 30 seconds to run it without a check*'
+        $first.Message | Should -BeLike '*recorded in the local log*'
+        $first.Message | Should -Not -BeLike '*Nothing is recorded*'
+        $script:Events.Count | Should -Be 0 -Because 'nothing is recorded until the person continues'
+
+        $script:Clock.State.Now = $script:Clock.State.Now.AddSeconds(29)
+        (Invoke-TestDecision -Line $line -Dir $script:Dir).Action | Should -Be 'accept'
+        $script:Events.Count | Should -Be 1
+        $e = $script:Events[0]
+        $e.Id | Should -Be 41252
+        $e.Type | Should -Be 'Warning'
+        $f = Get-Fields $e.Message
+        @($f.Keys) | Should -Be @('Event', 'Reason', 'LineSha256', 'Time')
+        $f.Event | Should -BeExactly 'check_gap_continued'
+        $f.Reason | Should -BeExactly 'check_unavailable'
+        $f.LineSha256 | Should -BeExactly (Get-LineSha $line)
+        $f.Time | Should -BeExactly '2026-12-14T10:00:29.000Z'
+        foreach ($t in 'deploy', 'synthetic', '.ps1', $script:Dir, 'Target') { $e.Message | Should -Not -BeLike "*$t*" -Because $t }
+        # nothing about the gap goes to scriptpreflight.com
+        Get-Calls $fake | Should -Be @('POST /signoff/check')
+        Test-Path -LiteralPath (Get-GapFile) | Should -BeFalse -Because 'on Windows the entry goes to the event log'
+    }
+
+    It 'audit_continue_reason_codes (parse error, dynamic, inline, guardrail error)' {
+        $cases = @(
+            @{ Line = '.\deploy.ps1 )'; Code = 'parse_error'; Routes = @{}; Inline = $false },
+            @{ Line = '& $script'; Code = 'dynamic'; Routes = @{}; Inline = $false },
+            @{ Line = (Get-LongLine); Code = 'inline_unavailable'; Routes = @{ 'POST /signoff/check' = 'sp_network' }; Inline = $true },
+            @{ Line = '.\deploy.ps1'; Code = 'guardrail_error'; Routes = @{ 'POST /signoff/check' = { throw 'synthetic failure' } }; Inline = $false }
+        )
+        foreach ($c in $cases) {
+            $script:Events.Clear()
+            $fake = New-FakeTransport -Routes $c.Routes
+            Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+            Set-TestGuardrail -Inline $c.Inline
+            (Invoke-TestDecision -Line $c.Line -Dir $script:Dir).Action | Should -Be 'hold' -Because $c.Code
+            (Invoke-TestDecision -Line $c.Line -Dir $script:Dir).Action | Should -Be 'accept' -Because $c.Code
+            $script:Events.Count | Should -Be 1 -Because $c.Code
+            $f = Get-Fields $script:Events[0].Message
+            $f.Reason | Should -BeExactly $c.Code
+            $f.LineSha256 | Should -BeExactly (Get-LineSha $c.Line)
+            $script:Events[0].Message | Should -Not -BeLike '*synthetic*'
+        }
+    }
+
+    It 'audit_continue_on_non_windows_writes_the_local_log_file' {
+        Set-TestGapLog -Events $script:Events -Windows $false
+        $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_timeout' }
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        $line = '.\deploy.ps1'
+        (Invoke-TestDecision -Line $line -Dir $script:Dir).Action | Should -Be 'hold'
+        (Invoke-TestDecision -Line $line -Dir $script:Dir).Action | Should -Be 'accept'
+        $script:Events.Count | Should -Be 0
+        $lines = @([System.IO.File]::ReadAllLines((Get-GapFile)))
+        $lines.Count | Should -Be 1
+        $f = Get-Fields $lines[0]
+        @($f.Keys) | Should -Be @('Event', 'Reason', 'LineSha256', 'Time')
+        $f.Reason | Should -BeExactly 'check_unavailable'
+        $f.LineSha256 | Should -BeExactly (Get-LineSha $line)
+        $lines[0] | Should -Not -BeLike '*deploy*'
+        # a second continue appends
+        (Invoke-TestDecision -Line $line -Dir $script:Dir).Action | Should -Be 'hold'
+        (Invoke-TestDecision -Line $line -Dir $script:Dir).Action | Should -Be 'accept'
+        @([System.IO.File]::ReadAllLines((Get-GapFile))).Count | Should -Be 2
+    }
+
+    It 'audit_continue_event_log_unavailable_falls_back_to_the_local_log_file' {
+        Set-TestGapLog -Events $script:Events -EventFails
+        $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_network' }
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'hold'
+        (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'accept'
+        (Get-Fields @([System.IO.File]::ReadAllLines((Get-GapFile)))[0]).Reason | Should -BeExactly 'check_unavailable'
+    }
+
+    It 'audit_continue_that_cannot_be_recorded_holds (never a silent pass)' {
+        Set-TestGapLog -Events $script:Events -EventFails -FileFails
+        $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_network' }
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'hold'
+        $d = Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir
+        $d.Action | Should -Be 'hold'
+        $d.Message | Should -BeLike '*could not be recorded*'
+        $d.Message | Should -BeLike '*not run*'
+        $d.Message | Should -Not -BeLike '*synthetic*'
+        # the pass is gone: the next Enter checks again
+        (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'hold'
+        (Get-Calls $fake).Count | Should -Be 2
+    }
+
+    It 'block_mode_holds_the_line_with_no_continue' {
+        Set-TestMode 'block'
+        $cases = @(
+            @{ Line = '.\deploy.ps1'; Routes = @{ 'POST /signoff/check' = 'sp_network' } },
+            @{ Line = '.\deploy.ps1 )'; Routes = @{} },
+            @{ Line = '& $script'; Routes = @{} },
+            @{ Line = '.\deploy.ps1'; Routes = @{ 'POST /signoff/check' = { throw 'synthetic failure' } } }
+        )
+        foreach ($c in $cases) {
+            $fake = New-FakeTransport -Routes $c.Routes
+            Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+            $d = Invoke-TestDecision -Line $c.Line -Dir $script:Dir
+            $d.Action | Should -Be 'hold' -Because $c.Line
+            $d.Message | Should -BeLike '*block mode*'
+            $d.Message | Should -BeLike '*not run*'
+            $d.Message | Should -Not -BeLike '*Press Enter again*'
+            foreach ($s in 1, 5, 29) {
+                $script:Clock.State.Now = $script:Clock.State.Now.AddSeconds($s)
+                (Invoke-TestDecision -Line $c.Line -Dir $script:Dir).Action | Should -Be 'hold' -Because "$($c.Line) after $s s"
+            }
+        }
+        $script:Events.Count | Should -Be 0
+        Test-Path -LiteralPath (Get-GapFile) | Should -BeFalse
+        # the key handler never calls AcceptLine in block mode
+        $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_network' }
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        $rec = New-TestReadLine -Buffer '.\deploy.ps1' -Location $script:Dir
+        Invoke-InSPModule -ScriptBlock { param($p) Invoke-SPReadLineKey }
+        Invoke-InSPModule -ScriptBlock { param($p) Invoke-SPReadLineKey }
+        $rec.Accepted | Should -Be 0
+        $rec.Notes.Count | Should -Be 2
+        # recovery in block mode: the check answers again and the line goes through
+        $fake.Routes['POST /signoff/check'] = (New-CheckResponse -State 'signed_off')
+        (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'accept'
+    }
+
+    It 'signed_off_lines_run_as_before_in_both_modes (nothing recorded)' {
+        foreach ($mode in 'audit', 'block') {
+            Set-TestMode $mode
+            $fake = New-FakeTransport -Routes (New-RunRoutes -Check (New-CheckResponse -State 'signed_off'))
+            Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+            (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'accept' -Because $mode
+            (Invoke-TestDecision -Line 'Get-ChildItem' -Dir $script:Dir).Action | Should -Be 'accept' -Because $mode
+            $rec = New-TestReadLine -Buffer '.\deploy.ps1' -Location $script:Dir
+            Invoke-InSPModule -ScriptBlock { param($p) Invoke-SPReadLineKey }
+            $rec.Accepted | Should -Be 1 -Because $mode
+        }
+        $script:Events.Count | Should -Be 0
+        Test-Path -LiteralPath (Get-GapFile) | Should -BeFalse
+    }
+
+    It 'emergency_path_unchanged_in_both_modes (open emergency accepts, not signed off holds with the emergency hint)' {
+        foreach ($mode in 'audit', 'block') {
+            Set-TestMode $mode
+            $fake = New-FakeTransport -Routes (New-RunRoutes -Check (New-CheckResponse -State 'emergency_open'))
+            Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+            (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'accept' -Because $mode
+            Get-Calls $fake | Should -Be @('POST /signoff/check')
+
+            $fake = New-FakeTransport -Routes (New-RunRoutes -Check (New-CheckResponse -State 'not_signed_off' -Mode 'warn'))
+            Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+            $d = Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir
+            $d.Action | Should -Be 'hold'
+            $d.Message | Should -BeLike "*Register-PreflightEmergency -Path '$($script:File)'*"
+            $d.Message | Should -Not -BeLike '*Press Enter again*'
+            (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'hold'
+        }
+        $script:Events.Count | Should -Be 0
+    }
+
+    It 'enable_sets_audit_by_default_and_block_on_request' {
+        $fake = New-FakeTransport -Routes @{}
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        [void](New-TestReadLine -Location $script:Dir)
+        Invoke-InSPModule -ScriptBlock { param($p) $script:SPProductionSession = $true; $script:SPReadLineState.Enabled = $false }
+        Enable-PreflightReadLine -Confirm:$false
+        (Invoke-InSPModule -ScriptBlock { param($p) $script:SPReadLineState.Mode }) | Should -BeExactly 'audit'
+        Enable-PreflightReadLine -Mode Block -Confirm:$false
+        (Invoke-InSPModule -ScriptBlock { param($p) $script:SPReadLineState.Mode }) | Should -BeExactly 'block'
+        Enable-PreflightReadLine -Mode Audit -Confirm:$false
+        (Invoke-InSPModule -ScriptBlock { param($p) $script:SPReadLineState.Mode }) | Should -BeExactly 'audit'
+        { Enable-PreflightReadLine -Mode Off -Confirm:$false } | Should -Throw
+        Disable-PreflightReadLine -Confirm:$false
     }
 }

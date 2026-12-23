@@ -130,7 +130,7 @@ Describe 'Repository rules' {
         @($m.CmdletsToExport).Count | Should -Be 0
         @($m.VariablesToExport).Count | Should -Be 0
         @($m.AliasesToExport).Count | Should -Be 0
-        $m.ModuleVersion | Should -Be '0.1.0'
+        $m.ModuleVersion | Should -Be '0.1.1'
         $m.PowerShellVersion | Should -Be '5.1'
         @($m.CompatiblePSEditions) | Should -Be @('Desktop', 'Core')
         @($m.PrivateData.PSData.Tags) | Should -Be @('ScriptPreflight', 'ChangeControl', 'SignOff')
@@ -213,7 +213,7 @@ Describe 'Repository rules' {
             foreach ($c in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.InvocationOperator -eq 'Ampersand' }, $true)) { [pscustomobject]@{ File = $f.Name; Text = $c.Extent.Text } }
         }
         # the call operator only runs the module's own scriptblocks and chmod, never a path from input
-        $own = '^& (\$script:SP(Transport|Clock|Sleep|OpenUrl|ReadSecret|EntraAuthorize|Runner|ZoneReader|ZoneWriter|CanAsk|AskChoice|AskText|ReadLine\.[A-Za-z]+|LineLookup|JeaRunner|EventWriter|EventSourceRegistrar|IsAdmin|IsWindowsHost|ConnectedUser)|\$BuildUrl|\$unreachable|\$add|chmod)'
+        $own = '^& (\$script:SP(Transport|Clock|Sleep|OpenUrl|ReadSecret|EntraAuthorize|Runner|ZoneReader|ZoneWriter|CanAsk|AskChoice|AskText|ReadLine\.[A-Za-z]+|LineLookup|JeaRunner|EventWriter|GapFileWriter|EventSourceRegistrar|IsAdmin|IsWindowsHost|ConnectedUser)|\$BuildUrl|\$unreachable|\$add|chmod)'
         # E-125 exception: the default runners (Runner.ps1 only) call the checked private copy by its absolute path: in the caller's
         # session (Invoke-WithPreflight) or in a child process of the endpoint's own PowerShell (Invoke-SignedOffScript, JEA)
         $handOff = @($callOps | Where-Object { $_.Text -notmatch $own })

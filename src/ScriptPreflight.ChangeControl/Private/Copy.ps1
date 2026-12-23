@@ -112,7 +112,9 @@ $script:SPCopy = @{
     READLINE_ASK_PARSE          = 'This line has parse errors, so it was not checked.'
     READLINE_ASK_INLINE         = 'The inline check could not be completed.'
     READLINE_ASK_ERROR          = 'The guardrail stopped with an error, so the line was not checked.'
-    READLINE_ASK_AGAIN          = 'Press Enter again within 30 seconds to run it without a check. Nothing is recorded.'
+    READLINE_ASK_AGAIN          = 'Press Enter again within 30 seconds to run it without a check. The gap is recorded in the local log on this machine (the line hash, the time and the reason, never the line itself).'
+    READLINE_ASK_BLOCKED        = 'The guardrail is in block mode, so there is no continue and the line was not run.'
+    READLINE_GAP_NOT_RECORDED   = 'The gap could not be recorded in the local log, so the line was not run.'
     READLINE_BUFFER_ERROR       = 'The guardrail stopped with an error and could not read the line, so it was not run. Disable-PreflightReadLine turns the guardrail off.'
     # ---- JEA endpoint (E-125 exception: Invoke-SignedOffScript hands the checked copy to the endpoint's own PowerShell) ----
     JEA_RUN_ALLOWED             = "This exact content is signed off and the run is recorded in this endpoint's Application log. Running the checked copy. ScriptPreflight's servers read scripts as text and never run them."
