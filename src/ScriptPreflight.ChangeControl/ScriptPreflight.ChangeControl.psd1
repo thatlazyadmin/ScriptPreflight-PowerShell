@@ -31,7 +31,7 @@
         PSData        = @{
             Tags       = @('ScriptPreflight', 'ChangeControl', 'SignOff')
             ProjectUri = 'https://scriptpreflight.com/change-control'
-            ReleaseNotes = '0.1.1: not code-signed; AllSigned and JEA customers should wait for the signed release. Check the published SHA256 checksum before you install. PSReadLine guardrail: when the check cannot be completed, audit mode (the default) lets you continue and records the gap on this machine (line hash, time and reason code only); Enable-PreflightReadLine -Mode Block removes the continue.'
+            ReleaseNotes = '0.1.1: not code-signed; AllSigned and JEA customers should wait for the signed release. Check the published SHA256 checksum before you install. PSReadLine guardrail: when the check cannot be completed, audit mode (the default) lets you continue and records the gap on this machine (hashes, time and reason code only); Enable-PreflightReadLine -Mode Block removes the continue.'
             # TODO: IconUri stays unset until scriptpreflight.com hosts logo-128.png (owner ruling).
         }
         ChangeControl = @{

@@ -76,12 +76,12 @@ Unfinished input (an open brace or quote) goes to PSReadLine as usual, which add
 
 ## Check gaps (audit and block mode)
 
-Owner decision of 23 Dec 2026 applies the agent gateway rule (E-132) to this guardrail. When the check cannot be completed, the mode decides what happens:
+The guardrail follows the same rule as the ScriptPreflight agent hooks and gateway: when the check cannot be completed, the mode decides what happens. Without `-Mode`, `Enable-PreflightReadLine` keeps the current mode (audit the first time), so turning it on again never switches block mode back to audit.
 
 - **Audit (the default).** You can continue with a second Enter within 30 seconds. Before the line goes through, one entry is written on this machine. On Windows it goes to the Application log, source `ScriptPreflight`, event 41252 (Warning). When the event log cannot be written (for example the `ScriptPreflight` event source is not registered and you are not an administrator) and on macOS and Linux, it goes to `check-gaps.log` in your private ScriptPreflight folder (`%LOCALAPPDATA%\ScriptPreflight\ChangeControl` on Windows, `~/.local/share/ScriptPreflight/ChangeControl` elsewhere). At 1 MB the file is moved to `check-gaps.1.log`. If neither can be written, the line is not run.
 - **Block** (`Enable-PreflightReadLine -Mode Block`). There is no continue. The line is held until the check can be completed.
 
-The entry has four fields and nothing else: `Event=check_gap_continued`, `Reason` (one of `check_unavailable`, `dynamic`, `parse_error`, `inline_unavailable`, `guardrail_error`), `LineSha256` (the SHA-256 of the line's UTF-8 text) and `Time` (UTC). It never holds the line, a path, a file name, output or a key, and nothing about the gap is sent to scriptpreflight.com. A short line can be guessed from its hash, so treat the log like other local logs.
+The entry has these fields and nothing else: `Event=check_gap_continued`, `Reason` (one of `check_unavailable`, `dynamic`, `parse_error`, `inline_unavailable`, `guardrail_error`), `LineSha256` (the SHA-256 of the line's UTF-8 text), `ContentSha256` (only when the line names script files: the SHA-256 content hash of each, comma-separated, in line order) and `Time` (UTC). It never holds the line, a path, a file name, output or a key, and nothing about the gap is sent to scriptpreflight.com. A short line can be guessed from its hash, so treat the log like other local logs.
 
 To register the event source once, as an administrator: `New-EventLog -LogName Application -Source ScriptPreflight` (Windows PowerShell) or `[System.Diagnostics.EventLog]::CreateEventSource('ScriptPreflight', 'Application')`.
 

@@ -63,6 +63,7 @@ Describe 'Invoke-SPReadLineDecision' {
         $script:File = Write-TestFile -Dir $script:Dir -Name 'deploy.ps1' -Bytes $script:Bytes
         $script:FileSha = Get-TestSha256 $script:Bytes
         Set-TestGuardrail
+        Invoke-InSPModule -ScriptBlock { param($p) $script:SPGapFileWriter = { param([string]$Path, [string]$Text) Add-SPGapLogLine -Path $Path -Text $Text } }
     }
 
     It 'no_files_not_inline_accepts_without_a_call' {
@@ -630,6 +631,7 @@ Describe 'Check gap: audit continue is recorded, block mode holds (owner decisio
         [void][System.IO.Directory]::CreateDirectory($script:Dir)
         $script:Bytes = [byte[]](ConvertTo-TestBytes "Write-Output 'synthetic'`n")
         $script:File = Write-TestFile -Dir $script:Dir -Name 'deploy.ps1' -Bytes $script:Bytes
+        $script:FileSha = Get-TestSha256 $script:Bytes
         $script:Events = [System.Collections.Generic.List[object]]::new()
         Set-TestGuardrail
         Set-TestGapLog -Events $script:Events
@@ -645,7 +647,7 @@ Describe 'Check gap: audit continue is recorded, block mode holds (owner decisio
                 param($p)
                 $script:SPEventWriter = $p.w
                 $script:SPIsWindowsHost = $p.h
-                $script:SPGapFileWriter = if ($p.f) { { param([string]$Path, [string]$Text) throw 'synthetic file failure' } } else { $script:SPDefaultGapFileWriter }
+                $script:SPGapFileWriter = if ($p.f) { { param([string]$Path, [string]$Text) throw 'synthetic file failure' } } else { { param([string]$Path, [string]$Text) Add-SPGapLogLine -Path $Path -Text $Text } }
             }
         }
         function Set-TestMode {
@@ -680,7 +682,8 @@ Describe 'Check gap: audit continue is recorded, block mode holds (owner decisio
         $e.Id | Should -Be 41252
         $e.Type | Should -Be 'Warning'
         $f = Get-Fields $e.Message
-        @($f.Keys) | Should -Be @('Event', 'Reason', 'LineSha256', 'Time')
+        @($f.Keys) | Should -Be @('Event', 'Reason', 'LineSha256', 'ContentSha256', 'Time')
+        $f.ContentSha256 | Should -BeExactly $script:FileSha
         $f.Event | Should -BeExactly 'check_gap_continued'
         $f.Reason | Should -BeExactly 'check_unavailable'
         $f.LineSha256 | Should -BeExactly (Get-LineSha $line)
@@ -709,6 +712,7 @@ Describe 'Check gap: audit continue is recorded, block mode holds (owner decisio
             $f = Get-Fields $script:Events[0].Message
             $f.Reason | Should -BeExactly $c.Code
             $f.LineSha256 | Should -BeExactly (Get-LineSha $c.Line)
+            if ($c.Code -in 'parse_error', 'dynamic') { @($f.Keys) | Should -Not -Contain 'ContentSha256' -Because $c.Code }
             $script:Events[0].Message | Should -Not -BeLike '*synthetic*'
         }
     }
@@ -724,7 +728,8 @@ Describe 'Check gap: audit continue is recorded, block mode holds (owner decisio
         $lines = @([System.IO.File]::ReadAllLines((Get-GapFile)))
         $lines.Count | Should -Be 1
         $f = Get-Fields $lines[0]
-        @($f.Keys) | Should -Be @('Event', 'Reason', 'LineSha256', 'Time')
+        @($f.Keys) | Should -Be @('Event', 'Reason', 'LineSha256', 'ContentSha256', 'Time')
+        $f.ContentSha256 | Should -BeExactly $script:FileSha
         $f.Reason | Should -BeExactly 'check_unavailable'
         $f.LineSha256 | Should -BeExactly (Get-LineSha $line)
         $lines[0] | Should -Not -BeLike '*deploy*'
@@ -841,5 +846,70 @@ Describe 'Check gap: audit continue is recorded, block mode holds (owner decisio
         (Invoke-InSPModule -ScriptBlock { param($p) $script:SPReadLineState.Mode }) | Should -BeExactly 'audit'
         { Enable-PreflightReadLine -Mode Off -Confirm:$false } | Should -Throw
         Disable-PreflightReadLine -Confirm:$false
+    }
+
+    It 'check_unavailable_entry_carries_every_file_content_hash (hashes only)' {
+        $other = Write-TestFile -Dir $script:Dir -Name 'other.ps1' -Bytes (ConvertTo-TestBytes "Get-Date`n")
+        $otherSha = Get-TestSha256 ([System.IO.File]::ReadAllBytes($other))
+        $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_network' }
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        $line = '.\deploy.ps1; .\other.ps1'
+        (Invoke-TestDecision -Line $line -Dir $script:Dir).Action | Should -Be 'hold'
+        (Invoke-TestDecision -Line $line -Dir $script:Dir).Action | Should -Be 'accept'
+        $f = Get-Fields $script:Events[0].Message
+        $f.ContentSha256 | Should -BeExactly ($script:FileSha + ',' + $otherSha)
+        foreach ($t in 'deploy', 'other', 'Get-Date', 'synthetic') { $script:Events[0].Message | Should -Not -BeLike "*$t*" -Because $t }
+    }
+
+    It 're_enable_without_mode_keeps_block_mode' {
+        $fake = New-FakeTransport -Routes @{}
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        [void](New-TestReadLine -Location $script:Dir)
+        Invoke-InSPModule -ScriptBlock { param($p) $script:SPProductionSession = $true; $script:SPReadLineState.Enabled = $false }
+        Enable-PreflightReadLine -Mode Block -Confirm:$false
+        Enable-PreflightReadLine -Confirm:$false
+        (Invoke-InSPModule -ScriptBlock { param($p) $script:SPReadLineState.Mode }) | Should -BeExactly 'block'
+        Enable-PreflightReadLine -InlineChecks -Force -Confirm:$false -WarningAction SilentlyContinue
+        (Invoke-InSPModule -ScriptBlock { param($p) $script:SPReadLineState.Mode }) | Should -BeExactly 'block'
+        Enable-PreflightReadLine -Mode Audit -Confirm:$false
+        (Invoke-InSPModule -ScriptBlock { param($p) $script:SPReadLineState.Mode }) | Should -BeExactly 'audit'
+        Disable-PreflightReadLine -Confirm:$false
+    }
+
+    It 'default_writers_refuse_under_the_test_guard (the continue then holds)' {
+        Invoke-InSPModule -ScriptBlock { param($p) $script:SPEventWriter = $script:SPDefaultEventWriter; $script:SPGapFileWriter = $script:SPDefaultGapFileWriter; $script:SPIsWindowsHost = { $true } }
+        { Invoke-InSPModule -ScriptBlock { param($p) & $script:SPDefaultGapFileWriter (Join-Path $TestDrive 'x.log') 'Event=x' } } | Should -Throw '*test_guard*'
+        $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_network' }
+        Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+        (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'hold'
+        $d = Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir
+        $d.Action | Should -Be 'hold'
+        $d.Message | Should -BeLike '*could not be recorded*'
+        Test-Path -LiteralPath (Get-GapFile) | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $TestDrive 'x.log') | Should -BeFalse
+    }
+
+    It 'local_log_file_rotates_to_check_gaps_1_log' {
+        Set-TestGapLog -Events $script:Events -Windows $false
+        Invoke-InSPModule -ScriptBlock { param($p) $script:SPGapLogMaxBytes = 300 }
+        try {
+            $fake = New-FakeTransport -Routes @{ 'POST /signoff/check' = 'sp_network' }
+            Initialize-SPTestState -Fake $fake -TestClock $script:Clock -StoreRoot $script:Store
+            foreach ($i in 1..4) {
+                (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'hold'
+                (Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir).Action | Should -Be 'accept' -Because "continue $i"
+            }
+            $old = Join-Path $script:Store 'check-gaps.1.log'
+            Test-Path -LiteralPath $old | Should -BeTrue
+            $kept = @([System.IO.File]::ReadAllLines($old)) + @([System.IO.File]::ReadAllLines((Get-GapFile)))
+            $kept.Count | Should -Be 4
+            # a second rotation replaces the older file: one older file is kept
+            foreach ($i in 1..4) {
+                [void](Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir)
+                [void](Invoke-TestDecision -Line '.\deploy.ps1' -Dir $script:Dir)
+            }
+            @(Get-ChildItem -LiteralPath $script:Store -Filter 'check-gaps*').Name | Sort-Object | Should -Be @('check-gaps.1.log', 'check-gaps.log')
+        }
+        finally { Invoke-InSPModule -ScriptBlock { param($p) $script:SPGapLogMaxBytes = 1048576 } }
     }
 }

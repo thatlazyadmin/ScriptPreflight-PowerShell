@@ -34,7 +34,7 @@ function Enable-PreflightReadLine {
     the guardrail): the line is held. In audit mode (the default) you can press Enter again within 30 seconds to run it
     without a check, and the gap is recorded on this machine first: the Application log (source ScriptPreflight, event
     41252) on Windows, or check-gaps.log in your ScriptPreflight folder when the event log cannot be written and on other
-    systems. The entry holds only the line hash, the time and a reason code, never the line, and nothing about it is sent to
+    systems. The entry holds only the line hash, the content hashes of the script files it names, the time and a reason code, never the line, and nothing about it is sent to
     scriptpreflight.com. If the entry cannot be written, the line is not run. In block mode there is no continue: the line is
     held until the check can be completed. Lines made only of allowlisted commands go through with no call.
 
@@ -49,8 +49,8 @@ function Enable-PreflightReadLine {
     .PARAMETER Force
     With -InlineChecks: turn inline checks on without the question (the text is still shown).
     .PARAMETER Mode
-    Audit (the default) or Block. Applies only when the check could not be completed. Audit: you can continue with a second
-    Enter and the gap is recorded on this machine. Block: there is no continue. Not signed off holds the line in both modes.
+    Audit or Block. Without -Mode the current mode is kept (audit the first time). Applies only when the check could not be
+    completed. Audit: you can continue with a second Enter and the gap is recorded on this machine. Block: there is no continue. Not signed off holds the line in both modes.
     .EXAMPLE
     Set-PreflightSession -Production; Enable-PreflightReadLine
     .EXAMPLE
@@ -58,7 +58,7 @@ function Enable-PreflightReadLine {
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param(
-        [ValidateSet('Audit', 'Block')][string]$Mode = 'Audit',
+        [ValidateSet('Audit', 'Block')][string]$Mode,
         [switch]$InlineChecks,
         [ValidateRange(1, 5000)][int]$InlineThreshold = 300,
         [switch]$Force
@@ -87,7 +87,8 @@ function Enable-PreflightReadLine {
     $script:SPReadLineState.Enabled = $true
     $script:SPReadLineState.InlineChecks = [bool]$InlineChecks
     $script:SPReadLineState.InlineThreshold = $InlineThreshold
-    $script:SPReadLineState.Mode = $Mode.ToLowerInvariant()
+    if ($PSBoundParameters.ContainsKey('Mode')) { $script:SPReadLineState.Mode = $Mode.ToLowerInvariant() }
+    elseif ([string]$script:SPReadLineState.Mode -cnotin 'audit', 'block') { $script:SPReadLineState.Mode = 'audit' }
     $script:SPReadLinePending = $null
     Write-Information $script:SPCopy.READLINE_ENABLED
 }

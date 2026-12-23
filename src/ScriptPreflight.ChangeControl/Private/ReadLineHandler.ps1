@@ -56,19 +56,19 @@ function Get-SPReadLineMode {
 # The check could not be completed. Audit: hold and ask; the same line within 30 seconds goes through without a check, after the
 # gap is recorded on this machine (Write-SPCheckGapRecord). Block: hold, with no continue.
 function Get-SPReadLineAsk {
-    param([AllowEmptyString()][string]$Line, [Parameter(Mandatory)][string]$Reason, [Parameter(Mandatory)][string]$Code)
+    param([AllowEmptyString()][string]$Line, [Parameter(Mandatory)][string]$Reason, [Parameter(Mandatory)][string]$Code, [string[]]$ContentSha256 = @())
     if ((Get-SPReadLineMode) -eq 'block') {
         $script:SPReadLinePending = $null
         return (Get-SPReadLineAnswer -Action hold -Message ($Reason + "`n" + $script:SPCopy.READLINE_ASK_BLOCKED))
     }
-    $script:SPReadLinePending = @{ Line = $Line; At = (Get-SPNow); Code = $Code }
+    $script:SPReadLinePending = @{ Line = $Line; At = (Get-SPNow); Code = $Code; ContentSha256 = @($ContentSha256) }
     Get-SPReadLineAnswer -Action hold -Message ($Reason + "`n" + $script:SPCopy.READLINE_ASK_AGAIN)
 }
 
 # Audit continue: the entry is written before the line goes through. When it cannot be written, the line is held.
 function Get-SPReadLineContinue {
-    param([Parameter(Mandatory)][AllowEmptyString()][string]$Line, [string]$Code)
-    try { Write-SPCheckGapRecord -LineSha256 (Get-SPLineSha256 -Line $Line) -Reason $Code }
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Line, [string]$Code, [string[]]$ContentSha256 = @())
+    try { Write-SPCheckGapRecord -LineSha256 (Get-SPLineSha256 -Line $Line) -Reason $Code -ContentSha256 $ContentSha256 }
     catch { return (Get-SPReadLineAnswer -Action hold -Message $script:SPCopy.READLINE_GAP_NOT_RECORDED) }
     Get-SPReadLineAnswer -Action accept
 }
@@ -153,7 +153,7 @@ function Invoke-SPReadLineDecision {
         if ($null -ne $pending -and [string]$pending.Line -ceq $Line) {
             $age = ((Get-SPNow) - [datetime]$pending.At).TotalSeconds
             if ($age -ge 0 -and $age -le $script:SPReadLineAskSeconds -and (Get-SPReadLineMode) -eq 'audit') {
-                return (Get-SPReadLineContinue -Line $Line -Code ([string]$pending.Code))
+                return (Get-SPReadLineContinue -Line $Line -Code ([string]$pending.Code) -ContentSha256 @($pending.ContentSha256))
             }
         }
         if ([string]::IsNullOrWhiteSpace($Line)) { return (Get-SPReadLineAnswer -Action accept) }
@@ -183,9 +183,11 @@ function Invoke-SPReadLineDecision {
         $held = [System.Collections.Generic.List[string]]::new()
         $mode = $null
         $askReason = $null
+        $fileShas = [System.Collections.Generic.List[string]]::new()
         foreach ($f in $files) {
             try {
                 $hashes = Get-SPHashFromBytes -Bytes ([System.IO.File]::ReadAllBytes($f)) -FileName ([System.IO.Path]::GetFileName($f))
+                $fileShas.Add([string]$hashes.ContentSha256)
                 $st = Get-SPReadLineHashState -Hashes $hashes -Session $session -Offline:$offline
             }
             catch {
@@ -223,10 +225,10 @@ function Invoke-SPReadLineDecision {
             $lines.Add($script:SPCopy.READLINE_NOT_RUN)
             return (Get-SPReadLineAnswer -Action hold -Message ($lines -join "`n"))
         }
-        if ($askReason -eq $script:SPCopy.READLINE_ASK_ERROR) { return (Get-SPReadLineAsk -Line $Line -Reason $askReason -Code guardrail_error) }
-        if ($t.Dynamic) { return (Get-SPReadLineAsk -Line $Line -Reason $script:SPCopy.READLINE_ASK_DYNAMIC -Code dynamic) }
-        if ($askReason -eq $script:SPCopy.READLINE_ASK_INLINE) { return (Get-SPReadLineAsk -Line $Line -Reason $askReason -Code inline_unavailable) }
-        if ($null -ne $askReason) { return (Get-SPReadLineAsk -Line $Line -Reason $askReason -Code check_unavailable) }
+        if ($askReason -eq $script:SPCopy.READLINE_ASK_ERROR) { return (Get-SPReadLineAsk -Line $Line -Reason $askReason -Code guardrail_error -ContentSha256 $fileShas) }
+        if ($t.Dynamic) { return (Get-SPReadLineAsk -Line $Line -Reason $script:SPCopy.READLINE_ASK_DYNAMIC -Code dynamic -ContentSha256 $fileShas) }
+        if ($askReason -eq $script:SPCopy.READLINE_ASK_INLINE) { return (Get-SPReadLineAsk -Line $Line -Reason $askReason -Code inline_unavailable -ContentSha256 $fileShas) }
+        if ($null -ne $askReason) { return (Get-SPReadLineAsk -Line $Line -Reason $askReason -Code check_unavailable -ContentSha256 $fileShas) }
         Get-SPReadLineAnswer -Action accept
     }
     catch {
